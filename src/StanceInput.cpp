@@ -1,6 +1,7 @@
 #include "StanceInput.h"
 
 #include "Settings.h"
+#include "SettingsUI.h"
 #include "StanceManager.h"
 
 #include <SKSEMenuFramework.h>
@@ -15,19 +16,39 @@ namespace Stances
             return !ui || ui->GameIsPaused() || ui->IsMenuOpen(RE::Console::MENU_NAME) || SKSEMenuFramework::IsAnyBlockingWindowOpened();
         }
 
+        // modifiers need flick
+        [[nodiscard]] bool Matches(const Settings::Hotkey& a_hotkey, std::uint32_t a_key)
+        {
+            if (a_key == a_hotkey.key.GetValue()) {
+                return a_hotkey.mod1.GetValue() == Settings::kNoModifier && a_hotkey.mod2.GetValue() == Settings::kNoModifier;
+            }
+
+            return a_key == a_hotkey.padKey.GetValue() && a_hotkey.padMod1.GetValue() == Settings::kNoModifier && a_hotkey.padMod2.GetValue() == Settings::kNoModifier;
+        }
+
         void OnPress(std::uint32_t a_key)
         {
-            if (a_key == Settings::cycleKey.GetValue()) {
-                StanceManager::CycleStancesPlayer();
-            } else if (a_key == Settings::wolfKey.GetValue()) {
-                StanceManager::UpdateStancePlayer(Stance::kWolf);
-            } else if (a_key == Settings::bearKey.GetValue()) {
-                StanceManager::UpdateStancePlayer(Stance::kBear);
-            } else if (a_key == Settings::hawkKey.GetValue()) {
-                StanceManager::UpdateStancePlayer(Stance::kHawk);
-            } else if (a_key == Settings::neutralKey.GetValue()) {
-                StanceManager::UpdateStancePlayer(Stance::kNeutral);
+            for (const auto hotkey : Settings::hotkeys) {
+                if (Matches(*hotkey, a_key)) {
+                    StanceInput::Trigger(*hotkey);
+                    return;
+                }
             }
+        }
+    }
+
+    void StanceInput::Trigger(const Settings::Hotkey& a_hotkey)
+    {
+        if (&a_hotkey == &Settings::cycleHotkey) {
+            StanceManager::CycleStancesPlayer();
+        } else if (&a_hotkey == &Settings::wolfHotkey) {
+            StanceManager::UpdateStancePlayer(Stance::kWolf);
+        } else if (&a_hotkey == &Settings::bearHotkey) {
+            StanceManager::UpdateStancePlayer(Stance::kBear);
+        } else if (&a_hotkey == &Settings::hawkHotkey) {
+            StanceManager::UpdateStancePlayer(Stance::kHawk);
+        } else if (&a_hotkey == &Settings::neutralHotkey) {
+            StanceManager::UpdateStancePlayer(Stance::kNeutral);
         }
     }
 
@@ -46,6 +67,10 @@ namespace Stances
     RE::BSEventNotifyControl StanceInput::ProcessEvent(RE::InputEvent* const* a_event, [[maybe_unused]] RE::BSTEventSource<RE::InputEvent*>* a_source)
     {
         if (!a_event || ShouldBlockInput()) {
+            return RE::BSEventNotifyControl::kContinue;
+        }
+
+        if (SettingsUI::ProcessHotkeys(a_event)) {
             return RE::BSEventNotifyControl::kContinue;
         }
 

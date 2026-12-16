@@ -18,6 +18,9 @@ namespace Stances
         constexpr RE::FormID BEAR_PERK_ID = 0x920;
         constexpr RE::FormID WOLF_PERK_ID = 0x924;
         constexpr RE::FormID HAWK_PERK_ID = 0x928;
+        constexpr RE::FormID TRAINING_BOOK_A_ID = 0x940;
+        constexpr RE::FormID TRAINING_BOOK_B_ID = 0x941;
+        constexpr RE::FormID MASTER_BOOK_ID = 0x942;
     }
 
     bool StanceForms::Load()
@@ -57,6 +60,13 @@ namespace Stances
         hawkPerk = dataHandler->LookupForm<RE::BGSPerk>(HAWK_PERK_ID, STANCE_PLUGIN);
         if (!bearPerk || !wolfPerk || !hawkPerk) {
             logger::warn("Aspect perks are missing; stances are not perk-gated.");
+        }
+
+        trainingBookA = dataHandler->LookupForm<RE::TESObjectBOOK>(TRAINING_BOOK_A_ID, STANCE_PLUGIN);
+        trainingBookB = dataHandler->LookupForm<RE::TESObjectBOOK>(TRAINING_BOOK_B_ID, STANCE_PLUGIN);
+        masterBook = dataHandler->LookupForm<RE::TESObjectBOOK>(MASTER_BOOK_ID, STANCE_PLUGIN);
+        if (!trainingBookA || !trainingBookB || !masterBook) {
+            logger::warn("Training books are missing; reading them does nothing.");
         }
 
         stanceSpells.clear();

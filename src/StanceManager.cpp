@@ -107,8 +107,8 @@ namespace Stances
         }
 
         auto candidate = static_cast<std::uint32_t>(CurrentStance());
-        for (int i = 0; i < 3; ++i) {
-            candidate = candidate % 3 + 1;
+        for (int i = 0; i < 4; ++i) {
+            candidate = (candidate + 1) % 4;
             const auto stance = static_cast<Stance>(candidate);
             if (IsStanceUnlocked(stance)) {
                 UpdateStancePlayer(stance);

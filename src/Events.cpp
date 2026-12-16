@@ -1,6 +1,8 @@
 #include "Events.h"
 
+#include "CustomSkillsAPI.h"
 #include "KillXP.h"
+#include "StanceForms.h"
 #include "StanceManager.h"
 #include "Widget.h"
 
@@ -33,12 +35,64 @@ namespace Stances::Events
 
             static inline REL::Relocation<decltype(thunk)> func;
         };
+
+        // skips the hook so no stance gets applied
+        void UnlockAspects()
+        {
+            const auto player = RE::PlayerCharacter::GetSingleton();
+            for (const auto perk : { StanceForms::bearPerk, StanceForms::wolfPerk, StanceForms::hawkPerk }) {
+                if (perk && !player->HasPerk(perk)) {
+                    AddPerk::func(player, perk, 0);
+                }
+            }
+        }
+
+        void ReadTrainingBook(const RE::TESObjectBOOK* a_book)
+        {
+            const bool master = a_book == StanceForms::masterBook;
+            if (!master && a_book != StanceForms::trainingBookA && a_book != StanceForms::trainingBookB) {
+                return;
+            }
+
+            const auto skills = CustomSkillsAPI::GetInterface();
+            if (!skills) {
+                logger::error("Custom Skills Framework interface is not ready; training book skipped.");
+                return;
+            }
+
+            if (master) {
+                UnlockAspects();
+            }
+
+            skills->IncrementSkill(CustomSkillsAPI::SKILL_ID, master ? 5 : 1);
+        }
+
+        // only sent on the player's first read
+        class BookReadSink final : public REX::Singleton<BookReadSink>, public RE::BSTEventSink<RE::BooksRead::Event>
+        {
+        public:
+            RE::BSEventNotifyControl ProcessEvent(const RE::BooksRead::Event* a_event, [[maybe_unused]] RE::BSTEventSource<RE::BooksRead::Event>* a_source) override
+            {
+                if (a_event && a_event->book) {
+                    ReadTrainingBook(a_event->book);
+                }
+
+                return RE::BSEventNotifyControl::kContinue;
+            }
+        };
     }
 
     void Register()
     {
         REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE_PlayerCharacter[0] };
         AddPerk::func = vtbl.write_vfunc(0xFB, AddPerk::thunk);
+
+        if (const auto books = RE::BooksRead::GetEventSource()) {
+            books->AddEventSink(BookReadSink::GetSingleton());
+            logger::info("BooksRead event sink registered.");
+        } else {
+            logger::critical("Failed to get BooksRead event source.");
+        }
 
         auto* source = RE::ActorKill::GetEventSource();
         if (!source) {

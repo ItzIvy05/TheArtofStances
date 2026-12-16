@@ -1,6 +1,7 @@
 #include "SettingsUI.h"
 
 #include "Settings.h"
+#include "StanceInput.h"
 #include "StanceManager.h"
 #include "Widget.h"
 
@@ -19,21 +20,62 @@ namespace Stances::SettingsUI
         struct Bind
         {
             const char* label;
-            REX::INI::U32<>* setting;
+            Settings::Hotkey* hotkey;
             std::uint32_t fallback;
             Stance stance;
             const char* help;
         };
 
         constexpr std::array kBinds{
-            Bind{ "Bear Stance", &Settings::bearKey, Settings::kDefaultStanceKey, Stance::kBear, "Switches to Bear stance." },
-            Bind{ "Wolf Stance", &Settings::wolfKey, Settings::kDefaultStanceKey, Stance::kWolf, "Switches to Wolf stance." },
-            Bind{ "Hawk Stance", &Settings::hawkKey, Settings::kDefaultStanceKey, Stance::kHawk, "Switches to Hawk stance." },
-            Bind{ "Neutral Stance", &Settings::neutralKey, Settings::kDefaultStanceKey, Stance::kNeutral, "Drops your current stance." },
-            Bind{ "Cycle Stances", &Settings::cycleKey, Settings::kDefaultCycleKey, Stance::kNeutral, "Cycles Bear, Wolf and Hawk, skipping stances you have not unlocked." }
+            Bind{ "Bear Stance", &Settings::bearHotkey, Settings::kDefaultStanceKey, Stance::kBear, "Switches to Bear stance." },
+            Bind{ "Wolf Stance", &Settings::wolfHotkey, Settings::kDefaultStanceKey, Stance::kWolf, "Switches to Wolf stance." },
+            Bind{ "Hawk Stance", &Settings::hawkHotkey, Settings::kDefaultStanceKey, Stance::kHawk, "Switches to Hawk stance." },
+            Bind{ "Neutral Stance", &Settings::neutralHotkey, Settings::kDefaultStanceKey, Stance::kNeutral, "Drops your current stance." },
+            Bind{ "Cycle Stances", &Settings::cycleHotkey, Settings::kDefaultCycleKey, Stance::kNeutral, "Cycles Bear, Wolf, Hawk and Neutral, skipping stances you have not unlocked." }
         };
 
         std::atomic<const Bind*> s_binding{ nullptr };
+
+        std::array<FUCK::ManagedHotkey, kBinds.size()> s_hotkeys{};
+
+        struct Slot
+        {
+            REX::INI::U32<>& key;
+            REX::INI::I32<>& mod1;
+            REX::INI::I32<>& mod2;
+        };
+
+        [[nodiscard]] Slot KeyboardSlot(Settings::Hotkey& a_hotkey)
+        {
+            return { a_hotkey.key, a_hotkey.mod1, a_hotkey.mod2 };
+        }
+
+        [[nodiscard]] Slot PadSlot(Settings::Hotkey& a_hotkey)
+        {
+            return { a_hotkey.padKey, a_hotkey.padMod1, a_hotkey.padMod2 };
+        }
+
+        [[nodiscard]] Slot SlotFor(Settings::Hotkey& a_hotkey, std::uint32_t a_key)
+        {
+            return a_key >= SKSE::InputMap::kMacro_GamepadOffset ? PadSlot(a_hotkey) : KeyboardSlot(a_hotkey);
+        }
+
+        [[nodiscard]] Slot ActiveSlot(Settings::Hotkey& a_hotkey)
+        {
+            return FUCK::GetInputDevice() == FUCK::InputDevice::kGamepad ? PadSlot(a_hotkey) : KeyboardSlot(a_hotkey);
+        }
+
+        void SetSlot(const Slot& a_slot, std::uint32_t a_key, std::int32_t a_mod1, std::int32_t a_mod2)
+        {
+            a_slot.key.SetValue(a_key);
+            a_slot.mod1.SetValue(a_mod1);
+            a_slot.mod2.SetValue(a_mod2);
+        }
+
+        void ClearSlot(const Slot& a_slot)
+        {
+            SetSlot(a_slot, ModConfigUI::ButtonBinding::NONE, Settings::kNoModifier, Settings::kNoModifier);
+        }
 
         [[nodiscard]] std::string VersionText()
         {
@@ -101,6 +143,33 @@ namespace Stances::SettingsUI
             return a_key >= SKSE::InputMap::kMaxMacros ? a_key - SKSE::InputMap::kMacro_GamepadOffset : a_key;
         }
 
+        [[nodiscard]] std::int32_t ToFlickMod(std::int32_t a_mod)
+        {
+            return a_mod == Settings::kNoModifier ? a_mod : static_cast<std::int32_t>(ToFlickKey(static_cast<std::uint32_t>(a_mod)));
+        }
+
+        [[nodiscard]] std::int32_t FromFlickMod(std::int32_t a_mod)
+        {
+            return a_mod < 0 ? Settings::kNoModifier : static_cast<std::int32_t>(FromFlickKey(static_cast<std::uint32_t>(a_mod)));
+        }
+
+        // managed hotkeys use 0 for unbound
+        [[nodiscard]] std::uint32_t ToManagedKey(std::uint32_t a_key)
+        {
+            return a_key == ModConfigUI::ButtonBinding::NONE ? 0 : ToFlickKey(a_key);
+        }
+
+        FUCK::ManagedHotkey& Sync(FUCK::ManagedHotkey& a_state, const Settings::Hotkey& a_hotkey)
+        {
+            a_state.kKey = ToManagedKey(a_hotkey.key.GetValue());
+            a_state.kMod1 = ToFlickMod(a_hotkey.mod1.GetValue());
+            a_state.kMod2 = ToFlickMod(a_hotkey.mod2.GetValue());
+            a_state.gKey = ToManagedKey(a_hotkey.padKey.GetValue());
+            a_state.gMod1 = ToFlickMod(a_hotkey.padMod1.GetValue());
+            a_state.gMod2 = ToFlickMod(a_hotkey.padMod2.GetValue());
+            return a_state;
+        }
+
         void CancelBinding()
         {
             if (s_binding.exchange(nullptr)) {
@@ -112,7 +181,8 @@ namespace Stances::SettingsUI
         {
             const bool binding = s_binding.load() == &a_bind;
             const auto label = binding ? std::string{ "Press any key..." } : std::format("{}{}", a_bind.label, StanceManager::IsStanceUnlocked(a_bind.stance) ? "" : "  (Locked)");
-            const ModConfigUI::ButtonBinding key{ a_bind.setting->GetValue() };
+            const auto slot = ActiveSlot(*a_bind.hotkey);
+            const ModConfigUI::ButtonBinding key{ slot.key.GetValue() };
 
             FUCK::PushID(a_bind.label);
             const float rowStart = FUCK::GetCursorPos().x;
@@ -128,7 +198,7 @@ namespace Stances::SettingsUI
             bool clicked = false;
             if (key.IsSet()) {
                 FUCK::SetCursorPosX(rowStart);
-                clicked = FUCK::Hotkey(std::format("{}###bind", label).c_str(), ToFlickKey(key.key), -1, -1, true, true, binding);
+                clicked = FUCK::Hotkey(std::format("{}###bind", label).c_str(), ToFlickKey(key.key), ToFlickMod(slot.mod1.GetValue()), ToFlickMod(slot.mod2.GetValue()), true, true, binding);
             } else {
                 FUCK::SetCursorPosX(center - notBoundWidth * 0.5f);
                 clicked = FUCK::Button("Not Bound");
@@ -137,7 +207,7 @@ namespace Stances::SettingsUI
             if (clicked && !binding) {
                 CancelBinding();
                 s_binding = &a_bind;
-                FUCK::StartBinding(key.IsSet() ? ToFlickKey(key.key) : 0, -1, -1, true);
+                FUCK::StartBinding(key.IsSet() ? ToFlickKey(key.key) : 0, ToFlickMod(slot.mod1.GetValue()), ToFlickMod(slot.mod2.GetValue()));
             } else if (clicked) {
                 CancelBinding();
             }
@@ -147,7 +217,7 @@ namespace Stances::SettingsUI
             FUCK::SetCursorPosX((center + notBoundWidth * 0.5f + help - s_clearWidth) * 0.5f);
             if (FUCK::Button(ICON_FA_ERASER)) {
                 CancelBinding();
-                a_bind.setting->SetValue(ModConfigUI::ButtonBinding::NONE);
+                ClearSlot(slot);
                 Settings::Save();
             }
             s_clearWidth = FUCK::GetItemRectSize().x;
@@ -273,7 +343,8 @@ namespace Stances::SettingsUI
                 std::int32_t mod2 = -1;
                 const auto result = FUCK::UpdateBinding(a_events, &key, &mod1, &mod2);
                 if (result == FUCK::BindResult::kBound) {
-                    bind->setting->SetValue(FromFlickKey(key));
+                    const auto bound = FromFlickKey(key);
+                    SetSlot(SlotFor(*bind->hotkey, bound), bound, FromFlickMod(mod1), FromFlickMod(mod2));
                     Settings::Save();
                 }
 
@@ -285,17 +356,18 @@ namespace Stances::SettingsUI
             }
         };
 
-        void FallbackBindRow(ModConfigUI::Renderer& a_renderer, const Bind& a_bind)
+        // smf can't bind modifiers
+        void FallbackBindRow(ModConfigUI::Renderer& a_renderer, const Bind& a_bind, const Slot& a_slot, const char* a_label, std::uint32_t a_default, ModConfigUI::BindFilter a_filter)
         {
-            ModConfigUI::ButtonBinding binding{ a_bind.setting->GetValue() };
-            if (a_renderer.BindButton(a_bind.label, &binding, ModConfigUI::ButtonBinding{ a_bind.fallback }, a_bind.help)) {
-                a_bind.setting->SetValue(binding.key);
+            ModConfigUI::ButtonBinding binding{ a_slot.key.GetValue() };
+            if (a_renderer.BindButton(a_label, &binding, ModConfigUI::ButtonBinding{ a_default }, a_bind.help, a_filter)) {
+                SetSlot(a_slot, binding.key, Settings::kNoModifier, Settings::kNoModifier);
                 Settings::Save();
             }
 
             a_renderer.SameLine();
-            if (a_renderer.Button(std::format("Clear##{}", a_bind.label).c_str())) {
-                a_bind.setting->SetValue(ModConfigUI::ButtonBinding::NONE);
+            if (a_renderer.Button(std::format("Clear##{}", a_label).c_str())) {
+                ClearSlot(a_slot);
                 Settings::Save();
             }
             a_renderer.ItemTooltip("Clears this hotkey.");
@@ -334,7 +406,8 @@ namespace Stances::SettingsUI
         {
             a_renderer.SeparatorText("Hotkeys");
             for (const auto& bind : kBinds) {
-                FallbackBindRow(a_renderer, bind);
+                FallbackBindRow(a_renderer, bind, KeyboardSlot(*bind.hotkey), bind.label, bind.fallback, ModConfigUI::BindFilter::kKeyboard | ModConfigUI::BindFilter::kMouse);
+                FallbackBindRow(a_renderer, bind, PadSlot(*bind.hotkey), std::format("{} (Controller)", bind.label).c_str(), Settings::kDefaultStanceKey, ModConfigUI::BindFilter::kGamepad);
             }
 
             a_renderer.SeparatorText("HUD Widget");
@@ -362,5 +435,20 @@ namespace Stances::SettingsUI
         static const ModConfigUI::ModInfo modInfo{ SKSE::GetPluginName().data(), kGroup, version.c_str(), SKSE::GetPluginAuthor().data(), nullptr, nullptr, nullptr };
         static constexpr ModConfigUI::Page pages[] = { { "Settings", DrawFallbackPage } };
         ModConfigUI::Install(modInfo, pages, RestoreDefaults);
+    }
+
+    bool ProcessHotkeys(RE::InputEvent* const* a_event)
+    {
+        if (!FUCK::GetInterface()) {
+            return false;
+        }
+
+        for (std::size_t i = 0; i < kBinds.size(); ++i) {
+            if (FUCK::ProcessManagedHotkey(a_event, Sync(s_hotkeys[i], *kBinds[i].hotkey))) {
+                StanceInput::Trigger(*kBinds[i].hotkey);
+            }
+        }
+
+        return true;
     }
 }

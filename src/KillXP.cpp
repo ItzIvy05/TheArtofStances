@@ -8,7 +8,7 @@ namespace Stances
 {
     namespace
     {
-        constexpr auto SKILL_ID = "TheArtofStance";
+        using CustomSkillsAPI::SKILL_ID;
 
         std::atomic_bool g_warnedInterfaceNotReady{ false };
 

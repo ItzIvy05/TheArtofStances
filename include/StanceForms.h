@@ -22,6 +22,9 @@ namespace Stances
         static inline RE::BGSPerk* bearPerk{ nullptr };
         static inline RE::BGSPerk* wolfPerk{ nullptr };
         static inline RE::BGSPerk* hawkPerk{ nullptr };
+        static inline RE::TESObjectBOOK* trainingBookA{ nullptr };
+        static inline RE::TESObjectBOOK* trainingBookB{ nullptr };
+        static inline RE::TESObjectBOOK* masterBook{ nullptr };
         static inline std::vector<RE::SpellItem*> stanceSpells;
 
     private:

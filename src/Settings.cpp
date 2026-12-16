@@ -2,6 +2,31 @@
 
 namespace Stances::Settings
 {
+    namespace
+    {
+        void ResetHotkey(Hotkey& a_hotkey, std::uint32_t a_key)
+        {
+            a_hotkey.key.SetValue(a_key);
+            a_hotkey.mod1.SetValue(kNoModifier);
+            a_hotkey.mod2.SetValue(kNoModifier);
+            a_hotkey.padKey.SetValue(kDefaultStanceKey);
+            a_hotkey.padMod1.SetValue(kNoModifier);
+            a_hotkey.padMod2.SetValue(kNoModifier);
+        }
+
+        // controller buttons used to share the keyboard slot
+        void MoveGamepadKey(Hotkey& a_hotkey)
+        {
+            const auto key = a_hotkey.key.GetValue();
+            if (key == ModConfigUI::ButtonBinding::NONE || key < SKSE::InputMap::kMacro_GamepadOffset) {
+                return;
+            }
+
+            a_hotkey.padKey.SetValue(key);
+            a_hotkey.key.SetValue(ModConfigUI::ButtonBinding::NONE);
+        }
+    }
+
     void Load()
     {
         if (!std::filesystem::exists(INI_PATH)) {
@@ -13,6 +38,10 @@ namespace Stances::Settings
         ini->Load();
 
         widgetSeconds.SetValue(std::clamp(widgetSeconds.GetValue(), kMinWidgetSeconds, kMaxWidgetSeconds));
+
+        for (const auto hotkey : hotkeys) {
+            MoveGamepadKey(*hotkey);
+        }
 
         spdlog::set_level(debugLogging.GetValue() ? spdlog::level::info : spdlog::level::warn);
 
@@ -26,11 +55,11 @@ namespace Stances::Settings
 
     void SetDefaults()
     {
-        bearKey.SetValue(kDefaultStanceKey);
-        wolfKey.SetValue(kDefaultStanceKey);
-        hawkKey.SetValue(kDefaultStanceKey);
-        neutralKey.SetValue(kDefaultStanceKey);
-        cycleKey.SetValue(kDefaultCycleKey);
+        ResetHotkey(bearHotkey, kDefaultStanceKey);
+        ResetHotkey(wolfHotkey, kDefaultStanceKey);
+        ResetHotkey(hawkHotkey, kDefaultStanceKey);
+        ResetHotkey(neutralHotkey, kDefaultStanceKey);
+        ResetHotkey(cycleHotkey, kDefaultCycleKey);
         showWidget.SetValue(kDefaultShowWidget);
         hudX.SetValue(kDefaultHudX);
         hudY.SetValue(kDefaultHudY);
