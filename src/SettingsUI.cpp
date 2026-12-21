@@ -37,6 +37,7 @@ namespace Stances::SettingsUI
         std::atomic<const Bind*> s_binding{ nullptr };
 
         std::array<FUCK::ManagedHotkey, kBinds.size()> s_hotkeys{};
+        std::uint64_t s_syncedGeneration{ 0 };
 
         struct Slot
         {
@@ -85,9 +86,12 @@ namespace Stances::SettingsUI
 
         void RestoreDefaults()
         {
-            Settings::SetDefaults();
-            Settings::Save();
-            Widget::Pop();
+            {
+                std::scoped_lock lock{ Settings::Mutex() };
+                Settings::SetDefaultsLocked();
+                Settings::SaveLocked();
+            }
+            Widget::RequestPop();
         }
 
         // flick sizes these off their text, so they're measured as they're drawn
@@ -180,9 +184,18 @@ namespace Stances::SettingsUI
         void DrawBind(const Bind& a_bind)
         {
             const bool binding = s_binding.load() == &a_bind;
-            const auto label = binding ? std::string{ "Press any key..." } : std::format("{}{}", a_bind.label, StanceManager::IsStanceUnlocked(a_bind.stance) ? "" : "  (Locked)");
+            const auto label = binding ? std::string{ "Press any key..." } : std::format("{}{}", a_bind.label, StanceManager::IsStanceUnlockedCached(a_bind.stance) ? "" : "  (Locked)");
             const auto slot = ActiveSlot(*a_bind.hotkey);
-            const ModConfigUI::ButtonBinding key{ slot.key.GetValue() };
+            std::uint32_t rawKey = ModConfigUI::ButtonBinding::NONE;
+            std::int32_t rawMod1 = Settings::kNoModifier;
+            std::int32_t rawMod2 = Settings::kNoModifier;
+            {
+                std::scoped_lock lock{ Settings::Mutex() };
+                rawKey = slot.key.GetValue();
+                rawMod1 = slot.mod1.GetValue();
+                rawMod2 = slot.mod2.GetValue();
+            }
+            const ModConfigUI::ButtonBinding key{ rawKey };
 
             FUCK::PushID(a_bind.label);
             const float rowStart = FUCK::GetCursorPos().x;
@@ -198,7 +211,7 @@ namespace Stances::SettingsUI
             bool clicked = false;
             if (key.IsSet()) {
                 FUCK::SetCursorPosX(rowStart);
-                clicked = FUCK::Hotkey(std::format("{}###bind", label).c_str(), ToFlickKey(key.key), ToFlickMod(slot.mod1.GetValue()), ToFlickMod(slot.mod2.GetValue()), true, true, binding);
+                clicked = FUCK::Hotkey(std::format("{}###bind", label).c_str(), ToFlickKey(key.key), ToFlickMod(rawMod1), ToFlickMod(rawMod2), true, true, binding);
             } else {
                 FUCK::SetCursorPosX(center - notBoundWidth * 0.5f);
                 clicked = FUCK::Button("Not Bound");
@@ -207,7 +220,7 @@ namespace Stances::SettingsUI
             if (clicked && !binding) {
                 CancelBinding();
                 s_binding = &a_bind;
-                FUCK::StartBinding(key.IsSet() ? ToFlickKey(key.key) : 0, ToFlickMod(slot.mod1.GetValue()), ToFlickMod(slot.mod2.GetValue()));
+                FUCK::StartBinding(key.IsSet() ? ToFlickKey(key.key) : 0, ToFlickMod(rawMod1), ToFlickMod(rawMod2));
             } else if (clicked) {
                 CancelBinding();
             }
@@ -217,8 +230,9 @@ namespace Stances::SettingsUI
             FUCK::SetCursorPosX((center + notBoundWidth * 0.5f + help - s_clearWidth) * 0.5f);
             if (FUCK::Button(ICON_FA_ERASER)) {
                 CancelBinding();
+                std::scoped_lock lock{ Settings::Mutex() };
                 ClearSlot(slot);
-                Settings::Save();
+                Settings::SaveLocked();
             }
             s_clearWidth = FUCK::GetItemRectSize().x;
             FUCK::SetTooltip("Clears this hotkey.");
@@ -229,11 +243,18 @@ namespace Stances::SettingsUI
         void Toggle(const char* a_label, REX::INI::Bool<>& a_setting, const char* a_help)
         {
             const float help = ReserveRow();
-            bool value = a_setting.GetValue();
+            bool value = false;
+            {
+                std::scoped_lock lock{ Settings::Mutex() };
+                value = a_setting.GetValue();
+            }
             if (FUCK::Checkbox(a_label, &value)) {
-                a_setting.SetValue(value);
-                Settings::Save();
-                Widget::Pop();
+                {
+                    std::scoped_lock lock{ Settings::Mutex() };
+                    a_setting.SetValue(value);
+                    Settings::SaveLocked();
+                }
+                Widget::RequestPop();
             }
             Help(help, a_help);
         }
@@ -241,10 +262,17 @@ namespace Stances::SettingsUI
         void Slider(const char* a_label, REX::INI::I32<>& a_setting, int a_min, int a_max, const char* a_help)
         {
             const float help = ReserveRow();
-            int value = a_setting.GetValue();
+            int value = 0;
+            {
+                std::scoped_lock lock{ Settings::Mutex() };
+                value = a_setting.GetValue();
+            }
             if (FUCK::SliderInt(a_label, &value, a_min, a_max)) {
-                a_setting.SetValue(value);
-                Widget::Pop();
+                {
+                    std::scoped_lock lock{ Settings::Mutex() };
+                    a_setting.SetValue(value);
+                }
+                Widget::RequestPop();
             }
             if (FUCK::IsItemDeactivatedAfterEdit()) {
                 Settings::Save();
@@ -313,7 +341,12 @@ namespace Stances::SettingsUI
                     Slider("Widget Y", Settings::hudY, 0, 720, "Moves the stance icon up and down.");
                     Slider("Widget Scale %", Settings::hudScale, 25, 300, "Changes the size of the stance icon.");
                     Toggle("Auto-Hide Widget", Settings::autoHideWidget, "Shows the stance icon only for a few seconds after a stance change.");
-                    if (Settings::autoHideWidget.GetValue()) {
+                    bool autoHide = false;
+                    {
+                        std::scoped_lock lock{ Settings::Mutex() };
+                        autoHide = Settings::autoHideWidget.GetValue();
+                    }
+                    if (autoHide) {
                         Slider("Widget Popup Seconds", Settings::widgetSeconds, Settings::kMinWidgetSeconds, Settings::kMaxWidgetSeconds, "How long the stance icon stays on screen after a stance change.");
                     }
                     FUCK::Unindent();
@@ -344,8 +377,9 @@ namespace Stances::SettingsUI
                 const auto result = FUCK::UpdateBinding(a_events, &key, &mod1, &mod2);
                 if (result == FUCK::BindResult::kBound) {
                     const auto bound = FromFlickKey(key);
+                    std::scoped_lock lock{ Settings::Mutex() };
                     SetSlot(SlotFor(*bind->hotkey, bound), bound, FromFlickMod(mod1), FromFlickMod(mod2));
-                    Settings::Save();
+                    Settings::SaveLocked();
                 }
 
                 if (result != FUCK::BindResult::kNone) {
@@ -359,20 +393,27 @@ namespace Stances::SettingsUI
         // smf can't bind modifiers
         void FallbackBindRow(ModConfigUI::Renderer& a_renderer, const Bind& a_bind, const Slot& a_slot, const char* a_label, std::uint32_t a_default, ModConfigUI::BindFilter a_filter)
         {
-            ModConfigUI::ButtonBinding binding{ a_slot.key.GetValue() };
+            std::uint32_t rawKey = ModConfigUI::ButtonBinding::NONE;
+            {
+                std::scoped_lock lock{ Settings::Mutex() };
+                rawKey = a_slot.key.GetValue();
+            }
+            ModConfigUI::ButtonBinding binding{ rawKey };
             if (a_renderer.BindButton(a_label, &binding, ModConfigUI::ButtonBinding{ a_default }, a_bind.help, a_filter)) {
+                std::scoped_lock lock{ Settings::Mutex() };
                 SetSlot(a_slot, binding.key, Settings::kNoModifier, Settings::kNoModifier);
-                Settings::Save();
+                Settings::SaveLocked();
             }
 
             a_renderer.SameLine();
             if (a_renderer.Button(std::format("Clear##{}", a_label).c_str())) {
+                std::scoped_lock lock{ Settings::Mutex() };
                 ClearSlot(a_slot);
-                Settings::Save();
+                Settings::SaveLocked();
             }
             a_renderer.ItemTooltip("Clears this hotkey.");
 
-            if (!StanceManager::IsStanceUnlocked(a_bind.stance)) {
+            if (!StanceManager::IsStanceUnlockedCached(a_bind.stance)) {
                 a_renderer.SameLine();
                 a_renderer.TextDisabled("(Locked)");
             }
@@ -380,21 +421,36 @@ namespace Stances::SettingsUI
 
         void FallbackToggle(ModConfigUI::Renderer& a_renderer, const char* a_label, REX::INI::Bool<>& a_setting, bool a_default, const char* a_help)
         {
-            bool value = a_setting.GetValue();
+            bool value = false;
+            {
+                std::scoped_lock lock{ Settings::Mutex() };
+                value = a_setting.GetValue();
+            }
             if (a_renderer.Checkbox(a_label, &value, a_default, a_help)) {
-                a_setting.SetValue(value);
-                Settings::Save();
-                Widget::Pop();
+                {
+                    std::scoped_lock lock{ Settings::Mutex() };
+                    a_setting.SetValue(value);
+                    Settings::SaveLocked();
+                }
+                Widget::RequestPop();
             }
         }
 
         void FallbackSlider(ModConfigUI::Renderer& a_renderer, const char* a_label, REX::INI::I32<>& a_setting, std::int32_t a_min, std::int32_t a_max, std::int32_t a_default, const char* a_help)
         {
-            std::int32_t value = a_setting.GetValue();
+            std::int32_t previous = 0;
+            {
+                std::scoped_lock lock{ Settings::Mutex() };
+                previous = a_setting.GetValue();
+            }
+            std::int32_t value = previous;
             const bool released = a_renderer.SliderInt(a_label, &value, a_min, a_max, "%d", a_default, a_help);
-            if (value != a_setting.GetValue()) {
-                a_setting.SetValue(value);
-                Widget::Pop();
+            if (value != previous) {
+                {
+                    std::scoped_lock lock{ Settings::Mutex() };
+                    a_setting.SetValue(value);
+                }
+                Widget::RequestPop();
             }
 
             if (released) {
@@ -416,7 +472,12 @@ namespace Stances::SettingsUI
             FallbackSlider(a_renderer, "Widget Y", Settings::hudY, 0, 720, Settings::kDefaultHudY, "Moves the stance icon up and down.");
             FallbackSlider(a_renderer, "Widget Scale %", Settings::hudScale, 25, 300, Settings::kDefaultHudScale, "Changes the size of the stance icon.");
             FallbackToggle(a_renderer, "Auto-Hide Widget", Settings::autoHideWidget, Settings::kDefaultAutoHideWidget, "Shows the stance icon only for a few seconds after a stance change.");
-            if (Settings::autoHideWidget.GetValue()) {
+            bool autoHide = false;
+            {
+                std::scoped_lock lock{ Settings::Mutex() };
+                autoHide = Settings::autoHideWidget.GetValue();
+            }
+            if (autoHide) {
                 FallbackSlider(a_renderer, "Widget Popup Seconds", Settings::widgetSeconds, Settings::kMinWidgetSeconds, Settings::kMaxWidgetSeconds, Settings::kDefaultWidgetSeconds, "How long the stance icon stays on screen after a stance change.");
             }
         }
@@ -443,8 +504,16 @@ namespace Stances::SettingsUI
             return false;
         }
 
+        const auto gen = Settings::Generation();
+        if (gen != s_syncedGeneration) {
+            std::scoped_lock lock{ Settings::Mutex() };
+            for (std::size_t i = 0; i < kBinds.size(); ++i) {
+                Sync(s_hotkeys[i], *kBinds[i].hotkey);
+            }
+            s_syncedGeneration = Settings::Generation();
+        }
         for (std::size_t i = 0; i < kBinds.size(); ++i) {
-            if (FUCK::ProcessManagedHotkey(a_event, Sync(s_hotkeys[i], *kBinds[i].hotkey))) {
+            if (FUCK::ProcessManagedHotkey(a_event, s_hotkeys[i])) {
                 StanceInput::Trigger(*kBinds[i].hotkey);
             }
         }

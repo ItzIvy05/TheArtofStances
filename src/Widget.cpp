@@ -10,9 +10,21 @@ namespace Stances::Widget
     {
         std::atomic_bool s_showQueued{ false };
         std::atomic_bool s_popPending{ false };
+        std::atomic_bool s_popTaskQueued{ false };
         std::atomic_bool s_popupActive{ false };
         std::atomic<std::uint32_t> s_popupDeadline{ 0 };
         std::atomic<Stance> s_shownStance{ Stance::kNeutral };
+
+        // CommonLibSSE-NG v19 wraps IMenu::depthPriority in REX::TEnum<UI_DEPTH_PRIORITY, std::int8_t> instead of raw std::int8_t (CommonLibSSE-NG/include/RE/I/IMenu.h:140).
+        template <class T>
+        void SetDepthPriority(T& a_field, std::int8_t a_value)
+        {
+            if constexpr (std::is_integral_v<T>) {
+                a_field = a_value;
+            } else {
+                a_field = static_cast<typename T::enum_type>(a_value);
+            }
+        }
 
         class StancesWidgetMenu : public RE::IMenu
         {
@@ -22,7 +34,7 @@ namespace Stances::Widget
 
             StancesWidgetMenu()
             {
-                depthPriority = 0;
+                SetDepthPriority(depthPriority, 0);
                 menuFlags.set(RE::UI_MENU_FLAGS::kAlwaysOpen, RE::UI_MENU_FLAGS::kAllowSaving, RE::UI_MENU_FLAGS::kRequiresUpdate, RE::UI_MENU_FLAGS::kAdvancesUnderPauseMenu);
                 if (RE::BSScaleformManager::GetSingleton()->LoadMovie(this, uiMovie, FILE_NAME)) {
                     logger::info("Stance widget movie loaded.");
@@ -159,14 +171,28 @@ namespace Stances::Widget
 
         movie->SetVariable("_root._visible", RE::GFxValue{ true });
 
+        bool showWidget = false;
+        bool autoHide = false;
+        int hudX = 0;
+        int hudY = 0;
+        int hudScale = 100;
+        {
+            std::scoped_lock lock{ Settings::Mutex() };
+            showWidget = Settings::showWidget.GetValue();
+            autoHide = Settings::autoHideWidget.GetValue();
+            hudX = Settings::hudX.GetValue();
+            hudY = Settings::hudY.GetValue();
+            hudScale = Settings::hudScale.GetValue();
+        }
+
         const auto stance = StanceManager::CurrentStance();
         s_shownStance.store(stance);
-        const bool popupOk = !Settings::autoHideWidget.GetValue() || s_popupActive.load();
-        const bool show = Settings::showWidget.GetValue() && StanceForms::IsReady() && stance != Stance::kNeutral && popupOk && !ShouldSuppressForMenus();
+        const bool popupOk = !autoHide || s_popupActive.load();
+        const bool show = showWidget && StanceForms::IsReady() && stance != Stance::kNeutral && popupOk && !ShouldSuppressForMenus();
 
-        movie->SetVariable("_root.widget._x", RE::GFxValue{ Settings::hudX.GetValue() });
-        movie->SetVariable("_root.widget._y", RE::GFxValue{ Settings::hudY.GetValue() });
-        const auto scale = std::clamp(Settings::hudScale.GetValue(), 10, 300);
+        movie->SetVariable("_root.widget._x", RE::GFxValue{ hudX });
+        movie->SetVariable("_root.widget._y", RE::GFxValue{ hudY });
+        const auto scale = std::clamp(hudScale, 10, 300);
         movie->SetVariable("_root.widget._xscale", RE::GFxValue{ scale });
         movie->SetVariable("_root.widget._yscale", RE::GFxValue{ scale });
 
@@ -188,9 +214,30 @@ namespace Stances::Widget
             return;
         }
 
-        s_popupDeadline.store(RE::GetDurationOfApplicationRunTime() + static_cast<std::uint32_t>(Settings::widgetSeconds.GetValue() * 1000));
+        int rawSeconds = Settings::kDefaultWidgetSeconds;
+        {
+            std::scoped_lock lock{ Settings::Mutex() };
+            rawSeconds = Settings::widgetSeconds.GetValue();
+        }
+        const auto seconds = std::clamp(rawSeconds, Settings::kMinWidgetSeconds, Settings::kMaxWidgetSeconds);
+        s_popupDeadline.store(RE::GetDurationOfApplicationRunTime() + static_cast<std::uint32_t>(seconds) * 1000u);
         s_popupActive.store(true);
         Refresh();
+    }
+
+    void RequestPop()
+    {
+        if (s_popTaskQueued.exchange(true, std::memory_order_acq_rel)) {
+            return;
+        }
+        if (const auto tasks = SKSE::GetTaskInterface()) {
+            tasks->AddTask([] {
+                s_popTaskQueued.store(false, std::memory_order_release);
+                Pop();
+            });
+        } else {
+            s_popTaskQueued.store(false, std::memory_order_release);
+        }
     }
 
     void Tick()
@@ -201,11 +248,11 @@ namespace Stances::Widget
             return;
         }
 
-        if (!Settings::autoHideWidget.GetValue()) {
+        if (!s_popupActive.load(std::memory_order_relaxed) || !Settings::AutoHideCached()) {
             return;
         }
 
-        if (s_popupActive.load() && RE::GetDurationOfApplicationRunTime() >= s_popupDeadline.load()) {
+        if (static_cast<std::int32_t>(RE::GetDurationOfApplicationRunTime() - s_popupDeadline.load()) >= 0) {
             s_popupActive.store(false);
             Refresh();
         }

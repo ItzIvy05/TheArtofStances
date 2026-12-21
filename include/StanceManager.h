@@ -16,6 +16,9 @@ namespace Stances
         [[nodiscard]] static Stance CurrentStance();
         [[nodiscard]] static const char* StanceName(Stance a_stance);
         [[nodiscard]] static bool IsStanceUnlocked(Stance a_stance);
+        [[nodiscard]] static bool IsStanceUnlockedCached(Stance a_stance) noexcept;
+        static void RefreshUnlockedCache();
+        static void BumpLoadGeneration() noexcept;
 
         static void UpdateStance(Stance a_stance, RE::Actor* a_actor);
         static void UpdateStancePlayer(Stance a_stance);

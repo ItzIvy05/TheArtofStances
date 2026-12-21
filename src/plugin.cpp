@@ -1,9 +1,11 @@
 #include "CustomSkillsAPI.h"
 #include "Events.h"
+#include "KillXP.h"
 #include "Settings.h"
 #include "SettingsUI.h"
 #include "StanceForms.h"
 #include "StanceInput.h"
+#include "StanceManager.h"
 #include "Widget.h"
 
 namespace
@@ -27,9 +29,17 @@ namespace
             Stances::Widget::Init();
             Stances::Events::Register();
             break;
+        case SKSE::MessagingInterface::kPreLoadGame:
+            Stances::ResetKillAttribution();
+            Stances::StanceManager::BumpLoadGeneration();
+            break;
         case SKSE::MessagingInterface::kNewGame:
+            Stances::ResetKillAttribution();
+            Stances::StanceManager::BumpLoadGeneration();
+            [[fallthrough]];
         case SKSE::MessagingInterface::kPostLoadGame:
             Stances::Settings::Load();
+            Stances::StanceManager::RefreshUnlockedCache();
             break;
         default:
             break;

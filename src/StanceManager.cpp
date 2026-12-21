@@ -4,10 +4,16 @@
 #include "StanceForms.h"
 #include "Widget.h"
 
+#include <cmath>
+
 namespace Stances
 {
     namespace
     {
+        // bit 0 neutral, bit 1 bear, bit 2 wolf, bit 3 hawk
+        std::atomic<std::uint8_t> s_unlockedMask{ 1u << 0 };
+        std::atomic<std::uint64_t> s_loadGeneration{ 1 };
+
         void ApplySpell(RE::Actor* a_actor, RE::SpellItem* a_spell)
         {
             if (a_spell->IsPermanent()) {
@@ -28,8 +34,11 @@ namespace Stances
             return Stance::kNeutral;
         }
 
-        const auto value = static_cast<std::uint32_t>(StanceForms::currentStanceGlobal->value);
-        return value <= 3 ? static_cast<Stance>(value) : Stance::kNeutral;
+        const auto raw = StanceForms::currentStanceGlobal->value;
+        if (!std::isfinite(raw) || raw < 0.0f || raw > 3.0f) {
+            return Stance::kNeutral;
+        }
+        return static_cast<Stance>(static_cast<std::int32_t>(raw));
     }
 
     const char* StanceManager::StanceName(Stance a_stance)
@@ -61,6 +70,35 @@ namespace Stances
 
         const auto perk = GetAspectPerk(a_stance);
         return !perk || player->HasPerk(perk);
+    }
+
+    bool StanceManager::IsStanceUnlockedCached(Stance a_stance) noexcept
+    {
+        const auto index = std::to_underlying(a_stance);
+        if (index > 3) {
+            return false;
+        }
+        return (s_unlockedMask.load(std::memory_order_relaxed) & (1u << index)) != 0;
+    }
+
+    void StanceManager::RefreshUnlockedCache()
+    {
+        std::uint8_t mask = 1u << 0;
+        if (IsStanceUnlocked(Stance::kBear)) {
+            mask |= 1u << 1;
+        }
+        if (IsStanceUnlocked(Stance::kWolf)) {
+            mask |= 1u << 2;
+        }
+        if (IsStanceUnlocked(Stance::kHawk)) {
+            mask |= 1u << 3;
+        }
+        s_unlockedMask.store(mask, std::memory_order_relaxed);
+    }
+
+    void StanceManager::BumpLoadGeneration() noexcept
+    {
+        s_loadGeneration.fetch_add(1, std::memory_order_acq_rel);
     }
 
     void StanceManager::UpdateStance(Stance a_stance, RE::Actor* a_actor)
@@ -143,8 +181,17 @@ namespace Stances
     {
         for (const auto stance : { Stance::kBear, Stance::kWolf, Stance::kHawk }) {
             if (a_perk == GetAspectPerk(stance)) {
+                RefreshUnlockedCache();
                 // papyrus adds perks
-                SKSE::GetTaskInterface()->AddTask(std::bind_front(UpdateStancePlayer, stance));
+                const auto gen = s_loadGeneration.load(std::memory_order_acquire);
+                if (const auto tasks = SKSE::GetTaskInterface()) {
+                    tasks->AddTask([stance, gen] {
+                        if (s_loadGeneration.load(std::memory_order_acquire) != gen) {
+                            return;
+                        }
+                        UpdateStancePlayer(stance);
+                    });
+                }
                 return;
             }
         }

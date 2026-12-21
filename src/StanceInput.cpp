@@ -19,6 +19,7 @@ namespace Stances
         // modifiers need flick
         [[nodiscard]] bool Matches(const Settings::Hotkey& a_hotkey, std::uint32_t a_key)
         {
+            std::scoped_lock lock{ Settings::Mutex() };
             if (a_key == a_hotkey.key.GetValue()) {
                 return a_hotkey.mod1.GetValue() == Settings::kNoModifier && a_hotkey.mod2.GetValue() == Settings::kNoModifier;
             }

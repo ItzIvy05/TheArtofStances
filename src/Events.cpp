@@ -19,6 +19,9 @@ namespace Stances::Events
                     return RE::BSEventNotifyControl::kContinue;
                 }
 
+                if (!a_event->opening) {
+                    StanceManager::RefreshUnlockedCache();
+                }
                 Widget::NotifyMenuEvent(a_event->menuName.c_str(), a_event->opening);
                 return RE::BSEventNotifyControl::kContinue;
             }
@@ -40,11 +43,15 @@ namespace Stances::Events
         void UnlockAspects()
         {
             const auto player = RE::PlayerCharacter::GetSingleton();
+            if (!player) {
+                return;
+            }
             for (const auto perk : { StanceForms::bearPerk, StanceForms::wolfPerk, StanceForms::hawkPerk }) {
                 if (perk && !player->HasPerk(perk)) {
                     AddPerk::func(player, perk, 0);
                 }
             }
+            StanceManager::RefreshUnlockedCache();
         }
 
         void ReadTrainingBook(const RE::TESObjectBOOK* a_book)
@@ -87,11 +94,20 @@ namespace Stances::Events
         REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE_PlayerCharacter[0] };
         AddPerk::func = vtbl.write_vfunc(0xFB, AddPerk::thunk);
 
+        InstallKillAttributionHooks();
+
         if (const auto books = RE::BooksRead::GetEventSource()) {
             books->AddEventSink(BookReadSink::GetSingleton());
             logger::info("BooksRead event sink registered.");
         } else {
             logger::critical("Failed to get BooksRead event source.");
+        }
+
+        if (const auto holder = RE::ScriptEventSourceHolder::GetSingleton()) {
+            holder->AddEventSink<RE::TESHitEvent>(HitAttributionSink::GetSingleton());
+            logger::info("TESHitEvent sink registered.");
+        } else {
+            logger::critical("Failed to get ScriptEventSourceHolder.");
         }
 
         auto* source = RE::ActorKill::GetEventSource();

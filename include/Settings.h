@@ -1,5 +1,7 @@
 #pragma once
 
+#include <mutex>
+
 namespace Stances::Settings
 {
     inline constexpr const char* INI_PATH = "Data/SKSE/Plugins/Stances.ini";
@@ -75,8 +77,16 @@ namespace Stances::Settings
     inline Hotkey cycleHotkey{ cycleKey, cycleMod1, cycleMod2, cyclePadKey, cyclePadMod1, cyclePadMod2 };
     inline constexpr std::array hotkeys{ &bearHotkey, &wolfHotkey, &hawkHotkey, &neutralHotkey, &cycleHotkey };
 
+    [[nodiscard]] std::mutex& Mutex() noexcept;
+    [[nodiscard]] std::uint64_t Generation() noexcept;
+    void BumpGeneration() noexcept;
+    [[nodiscard]] bool AutoHideCached() noexcept;
+    [[nodiscard]] bool DebugLoggingCached() noexcept;
+    void SyncAtomicMirrorsLocked() noexcept;
     void Load();
     void Save();
+    void SaveLocked();
     void SetDefaults();
+    void SetDefaultsLocked();
     [[nodiscard]] float CalculateKillXP(const RE::Actor* a_victim);
 }
